@@ -180,6 +180,17 @@ class CalibrationTests(unittest.TestCase):
         # Bin 0.8-0.9: confidence 0.8, accuracy 0.5 -> gap 0.3 over all 4 samples.
         self.assertAlmostEqual(expected_calibration_error([0.8] * 4, [1, 1, 0, 0]), 0.3)
 
+    def test_isotonic_pools_tied_scores_before_merging(self) -> None:
+        scores = [0.0] * 10 + [0.8] * 10
+        labels = [0, 0] + [1] * 8 + [1] * 10
+        iso = fit_isotonic(scores, labels)
+        temp = fit_temperature(scores, labels)
+        self.assertAlmostEqual(iso(0.0), 0.8, places=5)
+        self.assertLessEqual(
+            brier_score([iso(s) for s in scores], labels),
+            brier_score([temp(s) for s in scores], labels) + 1e-6,
+        )
+
 
 class LocalModelLoadingTests(unittest.TestCase):
     """Builds tiny random models on disk to exercise the real loaders without downloads."""

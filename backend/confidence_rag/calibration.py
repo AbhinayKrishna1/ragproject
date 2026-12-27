@@ -67,9 +67,18 @@ def _check(scores: list[float], labels: list[int]) -> None:
 def fit_isotonic(scores: list[float], labels: list[int]) -> Calibrator:
     """Pool-adjacent-violators: a monotone non-decreasing step function."""
     _check(scores, labels)
+    grouped: dict[float, list[float]] = {}
+    for x, y in zip(scores, labels):
+        entry = grouped.get(x)
+        if entry is None:
+            grouped[x] = [float(y), 1.0]
+        else:
+            entry[0] += float(y)
+            entry[1] += 1.0
     blocks: list[list[float]] = []  # [sum_y, weight, min_x, max_x]
-    for x, y in sorted(zip(scores, labels)):
-        blocks.append([float(y), 1.0, x, x])
+    for x in sorted(grouped):
+        total_y, count = grouped[x]
+        blocks.append([total_y, count, x, x])
         while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] >= blocks[-1][0] / blocks[-1][1]:
             total, weight, _, high = blocks.pop()
             blocks[-1][0] += total

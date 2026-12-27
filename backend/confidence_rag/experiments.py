@@ -35,8 +35,8 @@ from confidence_rag.generation import generator_from_env, load_env_file
 from confidence_rag.ingest import chunk_page_text
 from confidence_rag.pipeline import SYSTEMS, Pipeline, RunLog
 from confidence_rag.policy import Thresholds
-from confidence_rag.store import DocumentStore
-from confidence_rag.verification import nli_from_env, verify_claims
+from confidence_rag.store import DocumentStore, cosine
+from confidence_rag.verification import lexical_relevance, nli_from_env, verify_claims
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 CLAIM_COLUMNS = [
@@ -380,6 +380,7 @@ def command_ragtruth(args: argparse.Namespace) -> int:
     nli = nli_from_env()
     if nli is None:
         raise SystemExit("RAGTruth evaluation needs an NLI model; set NLI_MODEL_PATH.")
+    embedder = None if getattr(args, "lexical_only", False) else embedder_from_env()
     sources = {r["source_id"]: r for r in _read_jsonl(Path(args.sources))}
     responses = [r for r in _read_jsonl(Path(args.responses)) if r["split"] == args.split]
     if args.task_types:
@@ -399,7 +400,21 @@ def command_ragtruth(args: argparse.Namespace) -> int:
         ]
         units = _sentences_with_offsets(response["response"])
         claims = [Claim(f"s{i}", sentence, []) for i, (_, _, sentence) in enumerate(units, start=1)]
-        results = verify_claims(claims, evidence, nli, thresholds=thresholds, calibrator=calibrator)
+        relevance = None
+        if embedder is not None and evidence and claims:
+            ev_vecs = dict(zip((e["chunk_id"] for e in evidence), embedder.embed([e["text"] for e in evidence])))
+            cl_vecs = dict(zip((c.text for c in claims), embedder.embed([c.text for c in claims])))
+
+            def relevance(claim_text: str, item: dict[str, Any]) -> float:
+                cv = cl_vecs.get(claim_text)
+                ev = ev_vecs.get(item["chunk_id"])
+                if cv is not None and ev is not None:
+                    return max(0.0, cosine(cv, ev))
+                return lexical_relevance(claim_text, item["text"])
+
+        results = verify_claims(
+            claims, evidence, nli, thresholds=thresholds, calibrator=calibrator, relevance=relevance
+        )
         for (start, end, sentence), result in zip(units, results):
             labels = [l for l in response["labels"] if l["start"] < end and l["end"] > start]
             label = "contradicted" if any("Conflict" in l["label_type"] for l in labels) else (
@@ -423,11 +438,32 @@ def command_ragtruth(args: argparse.Namespace) -> int:
     _write_csv(out / "ragtruth_claims.csv", CLAIM_COLUMNS, rows)
     predicted = [p for task in by_task.values() for p in task[0]]
     truth = [t for task in by_task.values() for t in task[1]]
+    contradiction_detection = precision_recall_f1(
+        [r["predicted_status"] == "contradicted" for r in rows],
+        [r["label"] == "contradicted" for r in rows],
+    )
+    scored = [r for r in rows if r["raw_score"] is not None]
+    calibration_report = None
+    if scored:
+        raw_scores = [float(r["raw_score"]) for r in scored]
+        probs = [float(r["confidence"]) if r["confidence"] is not None else float(r["raw_score"]) for r in scored]
+        supported = [int(r["label"] == "supported") for r in scored]
+        calibration_report = {
+            "score": "calibrated" if calibrator else "raw R*E",
+            "brier_raw": brier_score(raw_scores, supported),
+            "ece_raw": expected_calibration_error(raw_scores, supported),
+            "brier": brier_score(probs, supported),
+            "ece": expected_calibration_error(probs, supported),
+            "bins": reliability_bins(probs, supported),
+        }
     report = {
         "unit": "sentence (labelled hallucinated if it overlaps an annotated span)",
         "split": args.split, "responses": len(responses), "nli": nli.name,
+        "embedder": embedder.name if embedder else "lexical",
         "thresholds": thresholds.to_dict(), "calibrated": bool(calibrator),
         "overall": precision_recall_f1(predicted, truth),
+        "contradiction_detection": contradiction_detection,
+        "calibration": calibration_report,
         "by_task": {task: precision_recall_f1(p, t) for task, (p, t) in by_task.items()},
     }
     (out / "ragtruth_metrics.json").write_text(json.dumps(report, indent=2))
@@ -485,6 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
     ragtruth.add_argument("--limit", type=int)
     ragtruth.add_argument("--policy")
     ragtruth.add_argument("--calibrator")
+    ragtruth.add_argument("--lexical-only", action="store_true", help="use lexical overlap instead of embeddings for R_i")
     ragtruth.add_argument("--out", required=True)
     ragtruth.set_defaults(handler=command_ragtruth)
     return parser

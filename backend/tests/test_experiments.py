@@ -9,7 +9,7 @@ from unittest import mock
 
 from confidence_rag import experiments
 from confidence_rag.evaluation import precision_recall_f1, risk_coverage
-from test_api import POLICY, FakeGenerator
+from test_api import POLICY, FakeGenerator, HashEmbedder
 from test_verification import RuleNLI
 
 
@@ -86,6 +86,41 @@ class ExperimentWorkflowTests(unittest.TestCase):
             self.assertEqual((verified["coverage"], rag["coverage"]), (0.5, 1.0))
             self.assertEqual(verified["recall_at_k"], 1.0)
             self.assertIn("verification", verified["latency_ms"])
+
+    def test_ragtruth_uses_embedder_and_reports_calibration_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            sources = root / "sources.jsonl"
+            responses = root / "responses.jsonl"
+            sources.write_text(json.dumps({
+                "source_id": "s1",
+                "task_type": "QA",
+                "source_info": {"question": "How much leave?", "passages": "Employees receive twenty days of annual leave."},
+            }) + "\n")
+            responses.write_text(json.dumps({
+                "id": "r1",
+                "source_id": "s1",
+                "split": "test",
+                "response": "Employees receive twenty days of annual leave. Employees receive thirty days of annual leave.",
+                "labels": [{"start": 47, "end": 93, "label_type": "Evident Conflict"}],
+            }) + "\n")
+            out_dir = root / "out"
+            with mock.patch.object(experiments, "nli_from_env", return_value=RuleNLI({"thirty": "twenty"})), \
+                 mock.patch.object(experiments, "embedder_from_env", return_value=HashEmbedder()):
+                self.quiet([
+                    "ragtruth",
+                    "--sources", str(sources),
+                    "--responses", str(responses),
+                    "--split", "test",
+                    "--out", str(out_dir),
+                ])
+            metrics = json.loads((out_dir / "ragtruth_metrics.json").read_text())
+            self.assertEqual(metrics["embedder"], "hash-embedder")
+            self.assertIn("calibration", metrics)
+            self.assertIn("brier_raw", metrics["calibration"])
+            self.assertIn("ece", metrics["calibration"])
+            self.assertIn("contradiction_detection", metrics)
+            self.assertEqual(metrics["contradiction_detection"]["f1"], 1.0)
 
 
 if __name__ == "__main__":
