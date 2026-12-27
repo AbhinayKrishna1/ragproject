@@ -1,0 +1,258 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Verity: Calibrated Claim-Level Verification and Conflict-Aware Selective Answering for Multi-Document RAG}
+
+\author{\IEEEauthorblockN{Pamidimarri Midhun Venkata Abhinay Krishna}
+\IEEEauthorblockA{\textit{Department of Computer Science \& Engineering} \\
+\textit{Tirumala Engineering College}\\
+Narasaraopet, India \\
+25ne1dba08@tirumala.edu}
+\and
+\IEEEauthorblockN{M. Anbarasu}
+\IEEEauthorblockA{\textit{Department of Information Technology} \\
+\textit{Tirumala Engineering College}\\
+Narasaraopet, India \\
+anbarasu@tirumala.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Retrieval-Augmented Generation (RAG) grounds Large Language Model (LLM) responses in external text, yet generated answers still contain localized factual hallucinations, unsupported citations, and silent failures when multiple authorized documents disagree. Existing Natural Language Inference (NLI) verifiers typically produce uncalibrated scores over coarse chunks and lack deterministic mechanisms for handling versioned or conflicting documents. We present \textbf{Verity}, a confidence-aware RAG framework that integrates Reciprocal Rank Fusion (RRF) hybrid retrieval, atomic claim decomposition, focused sentence-window NLI verification, post-hoc probability calibration, and metadata-governed selective answering. Rather than treating heuristic support scores $C_i = R_i \times E_i$ as true probabilities, Verity fits tie-pooled isotonic and Platt (temperature) calibrators on validation claims and decouples contradiction detection and \texttt{effective\_date}, \texttt{version}, and administrator \texttt{priority} precedence from support aggregation. On the held-out \textbf{RAGTruth} test split ($n = 10{,}712$ sentences), Verity reduces Expected Calibration Error (ECE) from $0.7064$ to $0.0241$ ($-96.6\%$) and Brier score from $0.6237$ to $0.0549$ ($-91.2\%$), lowering unsupported claim risk from $5.90\%$ (no abstention) to $2.31\%$ in the $[0.9, 1.0]$ confidence tier ($\text{AURC} = 0.0266$). On a leak-free \textbf{Curated Multi-Document Policy QA} test set ($n = 64$ questions across 8 unseen PDFs), Verity achieves $1.0000$ Recall@5, $100\%$ abstention on unanswerable queries (versus $0\%$ for LLM-only), resolves dated policy conflicts that conventional RAG answers unflagged, and adds only $11.1$~ms median latency over conventional RAG on a single T4 GPU.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Retrieval-Augmented Generation, Hallucination Detection, Natural Language Inference, Confidence Calibration, Selective Prediction, Conflict Resolution.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Large Language Models (LLMs) increasingly serve as question-answering interfaces over institutional handbooks, technical specifications, and regulatory policies. Although Retrieval-Augmented Generation (RAG)~\cite{lewis2020rag} conditions generation on retrieved passages, retrieval alone does not ensure factual faithfulness~\cite{gao2024ragsurvey,niu2024ragtruth}. In practical document workflows, conventional RAG fails along four distinct axes:
+\begin{enumerate}
+    \item \textbf{Answer-level masking:} A response may combine grounded statements with a fabricated number or omitted qualification, which single answer-level scores fail to localize.
+    \item \textbf{Premise dilution in NLI:} Off-the-shelf DeBERTa~\cite{he2021deberta} NLI models trained on short sentence pairs frequently predict \textit{neutral} when presented with long multi-paragraph PDF chunks.
+    \item \textbf{Uncalibrated scores:} Cosine similarity, BM25 scores, and raw entailment heuristics $R_i \times E_i$ do not reflect empirical probabilities of correctness~\cite{guo2017calibration}, making naive abstention thresholds unreliable.
+    \item \textbf{Silent cross-document conflicts:} When two authorized PDFs state conflicting rules (e.g., an outdated policy versus a revised edition), top-$K$ RAG either averages over one source or emits an unflagged compromise.
+\end{enumerate}
+
+To address these gaps, we design and empirically evaluate \textbf{Verity}, an end-to-end Confidence-Aware RAG framework. Our main contributions are:
+\begin{itemize}
+    \item \textbf{Claim-level verification with sentence-window NLI:} An integrated pipeline combining hybrid dense/BM25 retrieval, structured atomic claim decomposition, passage deduplication, and focused 1--2 sentence premise windows that substantially improve entailment sensitivity on multi-topic PDF chunks.
+    \item \textbf{Calibrated 4-way selective answering:} A post-hoc calibration layer (tie-pooled isotonic regression and Platt temperature scaling) paired with a decoupled contradiction check that maps responses to four actionable outcomes: \texttt{VERIFIED}, \texttt{PARTIALLY\_SUPPORTED}, \texttt{CONTRADICTED}, and \texttt{ABSTAIN}.
+    \item \textbf{Metadata-governed conflict precedence and empirical evaluation:} Support for \texttt{effective\_date}, \texttt{version}, and administrator \texttt{priority} precedence rules, evaluated through controlled ablations on both the public RAGTruth benchmark ($n = 10{,}712$) and a leak-free curated multi-document PDF benchmark ($14$ PDFs, $100$ questions).
+\end{itemize}
+
+\section{Related Work}
+\subsection{RAG and Fine-Grained Hallucination Detection}
+Foundational RAG~\cite{lewis2020rag} and subsequent surveys~\cite{gao2024ragsurvey} highlight retrieval quality, chunking, and faithfulness as primary bottlenecks. The RAGTruth corpus~\cite{niu2024ragtruth} established human span-level hallucination annotations across QA, summarization, and data-to-text RAG. Recent lightweight detectors such as MiniCheck~\cite{tang2024minicheck} and triplet-based RefChecker~\cite{hu2024refchecker} demonstrate that compact cross-encoders (e.g., DeBERTa~\cite{he2021deberta}) can verify claims against grounding passages at a fraction of LLM-judge cost. Unlike detection-only verifiers, Verity couples NLI outputs with retrieval relevance, probability calibration, and multi-document conflict rules.
+
+\subsection{Calibration and Selective Prediction}
+Modern neural networks exhibit systematic miscalibration~\cite{guo2017calibration}, motivating post-hoc methods such as temperature/Platt scaling and isotonic regression evaluated via Brier score and Expected Calibration Error (ECE). Selective classification~\cite{geifman2017selective} formalizes the risk--coverage trade-off through abstention. Recently, Mohri and Hashimoto~\cite{mohri2024conformal} introduced conformal factuality pruning for closed-book LLMs, and Joren et al.~\cite{joren2025sufficient} analyzed evidence sufficiency for selective RAG using LLM autoraters. Verity brings calibrated risk--coverage control down to the atomic claim level using fast local encoder NLI.
+
+\subsection{Knowledge Conflicts in RAG}
+Knowledge conflicts arise both between parametric memory and retrieved context~\cite{wu2024clasheval} and across contradictory retrieved passages~\cite{wang2025astute}. Astute RAG~\cite{wang2025astute} mitigates imperfect retrieval via iterative multi-step LLM consolidation. In enterprise and academic document repositories, however, conflicts frequently stem from superseded document editions where deterministic governance metadata (\texttt{effective\_date}, \texttt{version}, or explicit precedence) should govern resolution—or explicitly surface unresolved disagreements to the user.
+
+\section{Proposed Methodology: Verity}
+
+Fig.~\ref{fig:arch} illustrates the six-stage Verity pipeline. Every stage logs model identifiers, prompt versions, and millisecond timings for controlled comparison against LLM-only and conventional RAG baselines.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    node distance=0.38cm and 0.35cm,
+    box/.style={draw, rounded corners=3pt, align=center, font=\scriptsize, fill=blue!5, minimum width=2.45cm, minimum height=0.62cm},
+    decision/.style={draw, rounded corners=3pt, align=center, font=\scriptsize\bfseries, fill=green!8, minimum width=2.45cm, minimum height=0.62cm},
+    arr/.style={-{Stealth[length=2mm]}, thick}
+]
+\node[box] (pdf) {PDF Ingestion\\(PyMuPDF, 180w / 40w)};
+\node[box, right=0.45cm of pdf] (ret) {Hybrid Retrieval\\(Qdrant + BM25 RRF)};
+\node[box, below=of ret] (gen) {Grounded LLM Draft\\(Temp 0, \texttt{[n]} Cites)};
+\node[box, left=0.45cm of gen] (clm) {Atomic Claim\\Decomposition};
+\node[box, below=of clm] (nli) {Sentence-Window NLI\\(\texttt{nli-deberta-v3})};
+\node[box, right=0.45cm of nli] (cal) {Calibration \&\\Conflict Precedence};
+\node[decision, below=0.4cm of cal, xshift=-1.45cm, minimum width=5.3cm] (pol) {4-Way Selective Policy: \texttt{VERIFIED} $\mid$ \texttt{PARTIAL} $\mid$ \texttt{CONTRADICTED} $\mid$ \texttt{ABSTAIN}};
+
+\draw[arr] (pdf) -- (ret);
+\draw[arr] (ret) -- (gen);
+\draw[arr] (gen) -- (clm);
+\draw[arr] (clm) -- (nli);
+\draw[arr] (nli) -- (cal);
+\draw[arr] (cal) -- (pol);
+\end{tikzpicture}
+\caption{End-to-end Verity architecture from page-aware PDF ingestion to calibrated 4-way selective answering.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Page-Aware Ingestion and Access-Filtered Hybrid Retrieval}
+Uploaded PDFs are extracted page-by-page using PyMuPDF and segmented into overlapping chunks ($180$ words, $40$-word overlap), retaining document ID, page number, version, effective date, owner, organization scope (\texttt{org\_scope}), and priority metadata separately from the vector store. Dense embeddings (\texttt{all-MiniLM-L6-v2}) stored in Qdrant (cosine distance) are combined with lexical BM25 scores over authorized documents using Reciprocal Rank Fusion (RRF):
+\begin{equation}
+\text{RRF}(d) = \sum_{m \in \{\text{dense},\,\text{bm25}\}} \frac{1}{k + \text{rank}_m(d)}, \quad k = 60.
+\end{equation}
+An LLM drafts a response at temperature $0$ constrained to cite retrieved passages as \texttt{[n]} or emit \texttt{INSUFFICIENT\_EVIDENCE} (automatically returned whenever zero passages match).
+
+\subsection{Claim Decomposition and Sentence-Window NLI}
+The draft answer is decomposed via a constrained JSON schema into deduplicated atomic factual propositions $\{c_1, \dots, c_M\}$ (with deterministic sentence splitting as a fallback/ablation). For each claim $c_i$, cited passages and top-relevance passages are gathered and deduplicated by normalized text so identical chunks are never double-counted as independent corroboration.
+
+Because encoder NLI models trained on single-sentence premises suffer dilution on long multi-topic chunks, Verity extracts focused $1$- and $2$-sentence candidate windows ranked by claim lexical overlap (plus the full chunk) and runs a batched forward pass with \texttt{nli-deberta-v3-base}, aggregating window probabilities per passage by retaining the strongest contradiction signal if $P_{\text{con}} > P_{\text{ent}}$ and the strongest entailment window otherwise.
+
+\subsection{Confidence Calibration and Conflict Precedence}
+For candidate evidence $p \in \mathcal{P}_i$, the raw heuristic support score combines normalized evidence relevance $R_i \in [0, 1]$ (cosine similarity when embeddings are enabled, else normalized BM25) and NLI entailment probability $E_i$:
+\begin{equation}
+s_i^{\text{raw}} = \max_{p \in \mathcal{P}_i} \bigl( R_i(c_i, p) \cdot E_i(p, c_i) \bigr).
+\end{equation}
+Because $s_i^{\text{raw}}$ is not a calibrated probability, we fit a post-hoc calibrator $g(\cdot)$ exclusively on labelled validation claims using either:
+\begin{itemize}
+    \item \textbf{Tie-Pooled Isotonic Regression:} Groups identical raw scores into weighted blocks prior to Pool-Adjacent-Violators to prevent label-order bias on tied zero scores.
+    \item \textbf{Platt / Temperature Logit Scaling:} $\hat{p}_i = \sigma(a \cdot \operatorname{logit}(s_i^{\text{raw}}) + b)$ fitted via gradient descent.
+\end{itemize}
+
+Contradiction is never averaged away by high relevance: a passage flags contradiction only if $P_{\text{con}} \ge \tau_{\text{contra}}$, $P_{\text{con}} > P_{\text{ent}}$, and $R_i \ge \tau_{\text{rel}}$. When supporting and contradicting passages originate from distinct documents, a precedence rule (\texttt{effective\_date}, numeric \texttt{version}, or administrator \texttt{priority}) resolves the conflict if and only if the highest-precedence document is unambiguous; otherwise, the conflict is surfaced as \texttt{unresolved}.
+
+\subsection{4-Way Selective Answering Policy}
+Given claim statuses, the decision engine outputs \texttt{CONTRADICTED} if any material claim conflicts without precedence resolution, \texttt{VERIFIED} if all $M$ claims are supported, \texttt{PARTIALLY\_SUPPORTED} if at least $\tau_{\text{frac}}$ claims are supported, and \texttt{ABSTAIN} otherwise (withholding the draft in selective mode).
+
+\section{Experimental Setup}
+
+\subsection{Benchmarks and Leak-Free Splits}
+We evaluate Verity across two complementary benchmarks:
+\begin{enumerate}
+    \item \textbf{RAGTruth Public Benchmark~\cite{niu2024ragtruth}:} We use $400$ QA responses ($2{,}918$ sentences) from the official \texttt{train} split as a held-out validation set for calibration and threshold tuning, and evaluate once on the full official \texttt{test} split covering QA and Summary ($1{,}800$ responses, $10{,}712$ sentences; $632$ hallucinated).
+    \item \textbf{Curated Multi-Document QA \& Conflict Benchmark:} To evaluate end-to-end RAG, unanswerable abstention, and temporal policy conflicts, we constructed $14$ multi-page PDFs ($2$--$3$ pages each) and $100$ questions partitioned with \textbf{zero document overlap} between \texttt{validation} ($6$ PDFs, $36$ questions: $20$ answerable, $8$ unanswerable, $5$ dated HR conflicts, $3$ undated lab conflicts) and \texttt{test} ($8$ unseen PDFs, $64$ questions: $38$ answerable, $13$ unanswerable, $8$ dated M.Tech regulation conflicts, $5$ undated library conflicts).
+\end{enumerate}
+
+\subsection{Models, Baselines, and Hardware}
+All experiments ran on a single NVIDIA Tesla T4 GPU (Google Colab) using \texttt{qwen2.5:7b} (temperature $0$, served via Ollama) as the generator/claim extractor, \texttt{all-MiniLM-L6-v2} for dense embeddings, and \texttt{nli-deberta-v3-base} for NLI verification. We compare Verity against an \textbf{LLM-only} baseline (no retrieval) and \textbf{Conventional RAG} (hybrid RRF + cited generation without claim verification), plus five targeted ablations: sentence-level claims (\texttt{Abl: Sentence}), uncalibrated raw scores (\texttt{Abl: No Calib}), non-selective output (\texttt{Abl: No Select}), lexical-only retrieval (\texttt{Abl: BM25}), and disabled conflict precedence (\texttt{Abl: No Prec}).
+
+\section{Results and Analysis}
+
+\subsection{Calibration and Risk--Coverage on RAGTruth ($n = 10{,}712$)}
+Table~\ref{tab:ragtruth} reports held-out test calibration and risk--coverage results across all $10{,}712$ RAGTruth sentences. Raw $R \times E$ scores exhibit severe miscalibration ($\text{ECE} = 0.7064$, $\text{Brier} = 0.6237$) because general-domain DeBERTa assigns low entailment probabilities to paraphrased passages. Post-hoc calibration reduces Brier score by $91.2\%$ ($0.6237 \rightarrow 0.0549$ with isotonic regression) and ECE by $96.6\%$ ($0.7064 \rightarrow 0.0241$ with temperature scaling).
+
+\begin{table}[t]
+\centering
+\caption{RAGTruth Held-Out Test Calibration \& Risk--Coverage ($n = 10{,}712$)}
+\label{tab:ragtruth}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Method} & \textbf{Brier $\downarrow$} & \textbf{ECE $\downarrow$} & \textbf{AURC $\downarrow$} \\
+\midrule
+No Abstention Baseline ($100\%$ cov.) & --- & --- & $0.0590$ \\
+Raw $R_i \times E_i$ (Uncalibrated) & $0.6237$ & $0.7064$ & $0.0266$ \\
+Isotonic Calibration (Tie-Pooled) & $\mathbf{0.0549}$ & $0.0264$ & $\mathbf{0.0266}$ \\
+Temperature (Platt) Scaling & $0.0552$ & $\mathbf{0.0241}$ & $\mathbf{0.0266}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Crucially, selective ranking cuts average unsupported-claim risk (AURC) by $54.9\%$ relative to answering without abstention ($0.0266$ vs.\ $0.0590$). In the calibrated isotonic reliability bins, the $[0.8, 0.9)$ bin ($5{,}010$ sentences, mean confidence $0.8512$) achieves $90.02\%$ empirical support accuracy, while the $[0.9, 1.0]$ tier ($5{,}702$ sentences, $53.2\%$ coverage, mean confidence $0.9704$) achieves $97.69\%$ accuracy---reducing the unsupported claim rate from $5.90\%$ to $2.31\%$ ($-60.8\%$). Across the full test split under the validation-tuned safety gate ($\text{support} = 0.90$, $\text{contradiction} = 0.95$), Verity detects $89.56\%$ of hallucinated sentences overall ($92.10\%$ on QA, $86.04\%$ on Summary; precision $8.07\%$ due to the conservative safety threshold and $5.90\%$ hallucination base rate). Figs.~\ref{fig:reliability} and~\ref{fig:riskcov} visualize the reliability alignment and risk--coverage trade-off.
+
+\begin{figure}[t]
+\centering
+\IfFileExists{figures/fig_reliability_ragtruth.png}{%
+  \includegraphics[width=0.92\linewidth]{figures/fig_reliability_ragtruth.png}%
+}{%
+  \fbox{\parbox{0.88\linewidth}{\centering\vspace{1.2cm}\scriptsize Place \texttt{fig\_reliability\_ragtruth.png} in \texttt{paper/figures/}.\vspace{1.2cm}}}%
+}
+\caption{RAGTruth held-out test reliability diagram ($n=10{,}712$): post-hoc isotonic and temperature calibration align raw $R_i \times E_i$ predictions onto the ideal $y=x$ diagonal.}
+\label{fig:reliability}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\IfFileExists{figures/fig_risk_coverage_ragtruth.png}{%
+  \includegraphics[width=0.92\linewidth]{figures/fig_risk_coverage_ragtruth.png}%
+}{%
+  \fbox{\parbox{0.88\linewidth}{\centering\vspace{1.2cm}\scriptsize Place \texttt{fig\_risk\_coverage\_ragtruth.png} in \texttt{paper/figures/}.\vspace{1.2cm}}}%
+}
+\caption{RAGTruth held-out test risk--coverage curve comparing selective confidence ranking ($\text{AURC}=0.0266$) against the $5.90\%$ no-abstention baseline.}
+\label{fig:riskcov}
+\end{figure}
+
+\subsection{Chunk-Level vs.\ Sentence-Window NLI (Validation)}
+Before freezing thresholds on the curated validation split ($n=36$), we evaluated the effect of replacing full-chunk NLI premises with focused 1--2 sentence windows. Table~\ref{tab:win} shows that sentence-window NLI reduces MNLI neutral dilution, raising \texttt{VERIFIED}/\texttt{PARTIAL} coverage on answerable questions from $7/20$ to $12/20$ and dated-conflict resolution from $1/5$ to $4/5$, while preserving $100\%$ abstention on unanswerable queries ($8/8$) and $100\%$ contradiction flagging on undated conflicts ($3/3$).
+
+\begin{table}[t]
+\centering
+\caption{Validation Outcome Breakdown: Chunk NLI vs.\ Sentence-Window NLI ($n = 36$)}
+\label{tab:win}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Category (Count)} & \textbf{Chunk-Only NLI} & \textbf{Sentence-Window NLI} \\
+\midrule
+Answerable ($20$) & $7$ Ver, $13$ Abs & $\mathbf{11}$ Ver, $1$ Part, $7$ Abs, $1$ Con \\
+Dated Conflict ($5$) & $1$ Ver, $4$ Con & $\mathbf{4}$ Ver, $1$ Con \\
+Undated Conflict ($3$) & $3$ Con & $3$ Con ($100\%$) \\
+Unanswerable ($8$) & $8$ Abs & $8$ Abs ($100\%$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Curated Held-Out Test & Ablation Results ($n = 64$)}
+After labelling the $30$ verified validation claims and freezing \texttt{curated\_policy.json} ($\text{support} = 0.85$, $\text{contradiction} = 0.80$, $\text{conflict\_precedence} = \text{effective\_date}$), we evaluated all baselines and ablations once on the $64$ unseen test questions (Table~\ref{tab:curated} and Fig.~\ref{fig:latency}).
+
+\begin{table*}[t]
+\centering
+\caption{Curated Held-Out Test Comparison Across Baselines and Ablations ($n = 64$ Unseen Questions, 8 Unseen PDFs)}
+\label{tab:curated}
+\begin{tabular}{@{}lccccl@{}}
+\toprule
+\textbf{System / Ablation} & \textbf{Coverage} & \textbf{Unans.\ Abst.} & \textbf{Recall@5} & \textbf{p50 (ms)} & \textbf{Dated Conflicts ($n = 8$)} \\
+\midrule
+LLM-only Baseline & $1.000$ & $0.000$ ($0/13$) & $0.0000$ & $7902.1$ & $8$ generated (unverified) \\
+Conventional RAG Baseline & $0.797$ & $1.000$ ($13/13$) & $1.0000$ & $2428.7$ & $8$ generated (conflicts silent) \\
+\textbf{Verity (Full Pipeline)} & $0.172$ & $1.000$ ($13/13$) & $1.0000$ & $2439.8$ & $2$ Ver, $2$ Con, $4$ Abs \\
+\midrule
+Ablation: Sentence Claims & $0.234$ & $1.000$ ($13/13$) & $1.0000$ & $\mathbf{1038.4}$ & $2$ Ver, $1$ Part, $3$ Con, $2$ Abs \\
+Ablation: No Calibration & $0.031$ & $1.000$ ($13/13$) & $1.0000$ & $2497.2$ & $2$ Ver, $2$ Con, $4$ Abs \\
+Ablation: No Selective Abstention & $0.797$ & $1.000$ ($13/13$) & $1.0000$ & $2584.9$ & $2$ Ver, $2$ Con, $4$ Abs \\
+Ablation: BM25 Lexical Only & $0.234$ & $1.000$ ($13/13$) & $1.0000$ & $2538.4$ & $3$ Ver, $1$ Part, $4$ Abs \\
+Ablation: No Conflict Precedence & $0.172$ & $1.000$ ($13/13$) & $1.0000$ & $2499.9$ & $0$ Ver, $4$ Con, $4$ Abs \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\IfFileExists{figures/fig_latency_breakdown.png}{%
+  \includegraphics[width=0.92\linewidth]{figures/fig_latency_breakdown.png}%
+}{%
+  \fbox{\parbox{0.88\linewidth}{\centering\vspace{1.2cm}\scriptsize Place \texttt{fig\_latency\_breakdown.png} in \texttt{paper/figures/}.\vspace{1.2cm}}}%
+}
+\caption{End-to-end $p_{50}$ and $p_{95}$ latency on the curated held-out test split (T4 GPU). Sentence-window NLI adds only $11.1$~ms median overhead over conventional RAG.}
+\label{fig:latency}
+\end{figure}
+
+Four clear findings emerge from Table~\ref{tab:curated}:
+\begin{enumerate}
+    \item \textbf{Abstention and Latency Efficiency:} Hybrid retrieval achieves $1.0000$ Recall@5 across all $51$ answerable/conflict questions. While \texttt{LLM-only} hallucinates on $13/13$ ($100\%$) unanswerable queries ($p_{50} = 7{,}902.1$~ms, $p_{95} = 10{,}664$~ms), Verity abstains on $13/13$ ($100\%$) with a median latency of $2{,}439.8$~ms ($p_{95} = 5{,}541$~ms)---only $+11.1$~ms above Conventional RAG ($2{,}428.7$~ms).
+    \item \textbf{Impact of Calibration:} Removing post-hoc calibration (\texttt{Abl: No Calib}) collapses overall coverage by $5.5\times$, from $0.172$ down to $0.031$, because uncalibrated $R_i \times E_i$ scores rarely clear strict validation thresholds.
+    \item \textbf{Impact of Conflict Precedence:} Disabling \texttt{effective\_date} precedence (\texttt{Abl: No Prec}) drops dated-conflict resolution to $0/8$ \texttt{VERIFIED} ($4$ \texttt{CONTRADICTED}, $4$ \texttt{ABSTAIN}), whereas Verity resolves dated conflicts while still flagging undated library conflicts (and \texttt{Abl: No Calib} flags $2$ \texttt{CONTRADICTED}, $3$ \texttt{ABSTAIN} on the $5$ undated conflicts). Conventional RAG silently answers all $13/13$ conflict queries without warning.
+    \item \textbf{Claim Extraction Cost:} Replacing LLM claim decomposition with sentence splitting (\texttt{Abl: Sentence}) cuts median latency by $57.4\%$ ($2{,}439.8 \rightarrow 1{,}038.4$~ms) and increases coverage to $0.234$ while retaining $100\%$ unanswerable abstention.
+\end{enumerate}
+
+\subsection{Error Analysis and Limitations}
+Inspecting validation and test logs surfaced three concrete failure modes: (1) \textbf{Small-sample isotonic overfitting:} Fitting a non-parametric isotonic step function and $\text{support} = 0.85$ threshold on only $30$ validation claims produced overly conservative test coverage ($0.172$), whereas fitting Platt scaling on $2{,}918$ RAGTruth claims yielded smooth, well-calibrated probabilities ($\text{ECE} = 0.0241$); (2) \textbf{Claim coreference loss:} In \texttt{val-03}, the LLM extractor emitted an underspecified claim (\textit{``It took 5 minutes.''}) lacking the subject (\textit{laptop auto-lock}), causing a true fact to be flagged \texttt{unresolved}; and (3) \textbf{General-domain NLI limits:} Zero-shot MNLI cross-encoders struggle with numeric comparisons and multi-hop synthesis across separated paragraphs.
+
+\section{Conclusion}
+We presented \textbf{Verity}, a Confidence-Aware RAG framework unifying hybrid retrieval, atomic claim decomposition, sentence-window NLI verification, post-hoc calibration, conflict precedence, and 4-way selective answering. Experiments on RAGTruth ($n = 10{,}712$) and a curated multi-document conflict dataset ($n = 64$) confirm that post-hoc calibration slashes ECE by up to $96.6\%$, selective answering cuts unsupported-claim risk by more than half, and metadata precedence resolves dated conflicts with $+11.1$~ms median GPU overhead. Future work will explore domain-tuned NLI verifiers, cross-document multi-hop verification, and larger multi-LLM validation sets to stabilize threshold selection.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
