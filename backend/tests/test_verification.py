@@ -94,6 +94,39 @@ class ClaimExtractionTests(unittest.TestCase):
         claims, method = extract_claims("Leave is twenty days [1].", 1, Broken())
         self.assertEqual((method, [c.text for c in claims]), ("sentence-fallback", ["Leave is twenty days."]))
 
+    def test_completeness_check_recovers_dropped_factual_sentence(self) -> None:
+        class PartialExtractor:
+            model = "partial"
+
+            def complete(self, system, prompt, max_tokens=400):
+                return '{"claims": [{"text": "Employees receive 20 days of annual leave", "citations": [1]}]}'
+
+        answer = "Employees receive 20 days of annual leave [1]. Probation lasts 3 months [2]."
+        claims, method = extract_claims(answer, 2, PartialExtractor(), method="llm")
+        self.assertEqual(method, "llm")
+        self.assertEqual([c.id for c in claims], ["c1", "c2"])
+        self.assertEqual(
+            [c.text for c in claims],
+            ["Employees receive 20 days of annual leave", "Probation lasts 3 months."],
+        )
+
+    def test_completeness_check_avoids_duplicating_paraphrased_claims(self) -> None:
+        class FullExtractor:
+            model = "full"
+
+            def complete(self, system, prompt, max_tokens=400):
+                return (
+                    '{"claims": ['
+                    '{"text": "Employees receive 20 days annual leave.", "citations": [1]},'
+                    '{"text": "Unused leave carries forward up to 10 days.", "citations": [1]}'
+                    ']}'
+                )
+
+        answer = "Employees receive 20 days of annual leave and unused leave carries forward up to 10 days [1]."
+        claims, method = extract_claims(answer, 1, FullExtractor(), method="llm")
+        self.assertEqual(method, "llm")
+        self.assertEqual(len(claims), 2)
+
 
 class VerificationTests(unittest.TestCase):
     evidence = [

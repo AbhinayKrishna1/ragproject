@@ -12,7 +12,16 @@ function StatusRow({ label, ok, value, hint }) {
   );
 }
 
-function PipelineStatus({ health, retrieval, onRetrievalChange, conflictPrecedence, onConflictPrecedenceChange }) {
+function PipelineStatus({
+  health,
+  retrieval,
+  onRetrievalChange,
+  conflictPrecedence,
+  onConflictPrecedenceChange,
+  availableScopes = [],
+  orgScopeFilter = "",
+  onOrgScopeFilterChange,
+}) {
   if (!health) return null;
   const modes = health.retrieval?.available_modes || ["bm25"];
   const calibration = health.calibration || {};
@@ -68,6 +77,22 @@ function PipelineStatus({ health, retrieval, onRetrievalChange, conflictPreceden
           <option value="priority">Admin priority</option>
         </select>
       </label>
+      <label className="field">
+        <span>Scope filter</span>
+        <select
+          id="scope-select"
+          value={orgScopeFilter}
+          onChange={(event) => onOrgScopeFilterChange(event.target.value)}
+        >
+          <option value="">All scopes</option>
+          {availableScopes.map((scope) => (
+            <option key={scope} value={scope}>{scope}</option>
+          ))}
+          {orgScopeFilter && !availableScopes.includes(orgScopeFilter) && (
+            <option value={orgScopeFilter}>{orgScopeFilter}</option>
+          )}
+        </select>
+      </label>
     </section>
   );
 }
@@ -87,6 +112,9 @@ export default function Sidebar({
   onRetrievalChange,
   conflictPrecedence,
   onConflictPrecedenceChange,
+  availableScopes,
+  orgScopeFilter,
+  onOrgScopeFilterChange,
   metadata,
   onMetadataChange,
 }) {
@@ -211,6 +239,9 @@ export default function Sidebar({
           onRetrievalChange={onRetrievalChange}
           conflictPrecedence={conflictPrecedence}
           onConflictPrecedenceChange={onConflictPrecedenceChange}
+          availableScopes={availableScopes}
+          orgScopeFilter={orgScopeFilter}
+          onOrgScopeFilterChange={onOrgScopeFilterChange}
         />
 
         <p className="sidebar-footer">

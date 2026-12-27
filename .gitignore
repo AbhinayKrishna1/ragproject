@@ -25,3 +25,7 @@ experiments/
 # OS and editor state
 .DS_Store
 .vscode/
+
+# Generated PDF deliverables (reproducible via scripts/render_*.mjs)
+paper/Verity_IEEE_Preview.pdf
+thesis/*.pdf

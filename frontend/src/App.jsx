@@ -44,7 +44,9 @@ export default function App() {
   const [system, setSystem] = usePersisted("verity-system", "verified");
   const [retrieval, setRetrieval] = usePersisted("verity-retrieval", "auto");
   const [conflictPrecedence, setConflictPrecedence] = usePersisted("verity-conflict-precedence", "none");
+  const [orgScopeFilter, setOrgScopeFilter] = usePersisted("verity-org-scope", "");
   const [metadata, setMetadata] = useState({ version: "", effectiveDate: "", orgScope: "", priority: "" });
+  const availableScopes = [...new Set(documents.map((doc) => doc.org_scope).filter(Boolean))].sort();
   const llm = health?.llm ?? null;
   const activeSystem = llm?.available ? system : "verified";
   const activeRetrieval = health?.retrieval?.available_modes?.includes(retrieval) ? retrieval : "auto";
@@ -160,6 +162,7 @@ export default function App() {
         retrieval: activeRetrieval,
         documentIds: activeSystem === "llm_only" ? null : selectedDocIds,
         conflictPrecedence,
+        orgScope: activeSystem === "llm_only" ? null : (orgScopeFilter || null),
       });
       updateMessage(assistantId, { ...result, status: "done" });
     } catch (error) {
@@ -222,6 +225,9 @@ export default function App() {
         onRetrievalChange={setRetrieval}
         conflictPrecedence={conflictPrecedence}
         onConflictPrecedenceChange={setConflictPrecedence}
+        availableScopes={availableScopes}
+        orgScopeFilter={orgScopeFilter}
+        onOrgScopeFilterChange={setOrgScopeFilter}
         metadata={metadata}
         onMetadataChange={setMetadata}
       />

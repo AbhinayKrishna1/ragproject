@@ -34,6 +34,14 @@ LEADING_HEDGE = re.compile(
     r"based on (the )?(provided )?(documents?|passages?|evidence)( provided)?,?\s*)",
     re.IGNORECASE,
 )
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have",
+    "has", "had", "will", "would", "can", "could", "should", "may", "might", "must",
+    "into", "than", "then", "also", "only", "each", "both", "any", "all", "per",
+    "not", "but", "about", "under", "over", "between", "such", "their", "there",
+    "which", "when", "where", "who", "how", "more", "most", "other", "some",
+})
+_TOKEN = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)?")
 
 
 @dataclass
@@ -77,6 +85,34 @@ def sentence_claims(answer: str, evidence_count: int) -> list[Claim]:
     return _finalize(units, evidence_count)
 
 
+def _content_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in _TOKEN.findall(text.lower())
+        if (any(ch.isdigit() for ch in tok) or len(tok) >= 3) and tok not in _STOPWORDS
+    }
+
+
+def ensure_completeness(answer: str, claims: list[Claim], evidence_count: int) -> list[Claim]:
+    """Recover any factual answer sentence omitted by structured LLM claim extraction."""
+    covered_keys = {re.sub(r"[^a-z0-9]+", " ", c.text.lower()).strip() for c in claims}
+    covered_tokens: set[str] = set()
+    for c in claims:
+        covered_tokens.update(_content_tokens(c.text))
+    completed = list(claims)
+    for candidate in sentence_claims(answer, evidence_count):
+        key = re.sub(r"[^a-z0-9]+", " ", candidate.text.lower()).strip()
+        tokens = _content_tokens(candidate.text)
+        if key in covered_keys or not tokens:
+            continue
+        overlap_ratio = len(tokens & covered_tokens) / len(tokens)
+        if overlap_ratio < 0.5:
+            completed.append(candidate)
+            covered_keys.add(key)
+            covered_tokens.update(tokens)
+    return [Claim(id=f"c{i}", text=c.text, citations=c.citations) for i, c in enumerate(completed, start=1)]
+
+
 def parse_claims_json(raw: str, evidence_count: int) -> list[Claim]:
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     if not match:
@@ -104,7 +140,7 @@ def extract_claims(
             raw = generator.complete(CLAIM_SYSTEM_PROMPT, f"Answer:\n{answer}\n\nJSON:", max_tokens=2048)
             claims = parse_claims_json(raw, evidence_count)
             if claims:
-                return claims, "llm"
+                return ensure_completeness(answer, claims, evidence_count), "llm"
         except (GenerationError, ValueError):
             pass
         return sentence_claims(answer, evidence_count), "sentence-fallback"

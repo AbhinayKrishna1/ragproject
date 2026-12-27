@@ -366,3 +366,27 @@ test("replies to greetings instantly, even before any PDF is uploaded", async ({
   await expect(page.locator(".small-talk").last()).toContainText("You're welcome");
   await expect(page.locator(".disclaimer")).toContainText("No language model configured");
 });
+
+test("filters retrieval by organization scope", async ({ page }) => {
+  await page.locator(".upload-details summary").click();
+  await page.locator("#doc-org-scope").fill("hr");
+  await upload(page, {
+    name: "hr-leave.pdf",
+    mimeType: "application/pdf",
+    buffer: buildPdf([["Annual leave is twenty days for permanent staff."]]),
+  });
+
+  await page.locator("#doc-org-scope").fill("engineering");
+  await upload(page, {
+    name: "eng-leave.pdf",
+    mimeType: "application/pdf",
+    buffer: buildPdf([["Annual leave is thirty days for engineering staff."]]),
+  });
+
+  await page.locator("#scope-select").selectOption("engineering");
+  await ask(page, "How many days of annual leave?");
+
+  const reply = page.getByTestId("assistant-message");
+  await expect(reply.getByTestId("evidence-card").first()).toContainText("eng-leave.pdf");
+  await expect(reply).not.toContainText("hr-leave.pdf");
+});
