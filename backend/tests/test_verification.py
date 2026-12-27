@@ -138,6 +138,29 @@ class VerificationTests(unittest.TestCase):
         [result] = self.verify(["Employees receive twenty days of annual leave"], evidence, nli, by_date)
         self.assertEqual((result.status, result.conflict["authoritative"]), ("contradicted", "new.pdf (effective 2025-01-01)"))
 
+    def test_sentence_window_nli_finds_entailed_sentence_inside_long_chunk(self) -> None:
+        class LongNeutralNLI(RuleNLI):
+            def predict(self, pairs):
+                out = []
+                for premise, hypothesis in pairs:
+                    if len(premise.split()) > 25:
+                        out.append({"entailment": 0.01, "neutral": 0.98, "contradiction": 0.01})
+                    else:
+                        out.extend(super().predict([(premise, hypothesis)]))
+                return out
+
+        long_chunk = passage(
+            "Section 1: Overview of company travel and miscellaneous office reimbursements across global branches. "
+            "Employees receive a yearly professional learning stipend of 750 USD for approved technical courses. "
+            "All invoices for hardware must be archived by the finance operations team every quarter."
+        )
+        claim = Claim("c1", "Employees receive a yearly professional learning stipend of 750 USD.", [1])
+        [with_windows] = verify_claims([claim], [long_chunk], LongNeutralNLI(), thresholds=Thresholds(), sentence_windows=True)
+        [chunk_only] = verify_claims([claim], [long_chunk], LongNeutralNLI(), thresholds=Thresholds(), sentence_windows=False)
+        self.assertEqual(with_windows.status, "supported")
+        self.assertGreaterEqual(with_windows.best.entailment, 0.9)
+        self.assertEqual(chunk_only.status, "unresolved")
+
 
 class PolicyTests(unittest.TestCase):
     def test_outcomes(self) -> None:

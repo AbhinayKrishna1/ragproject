@@ -189,6 +189,36 @@ def _resolve_conflict(
     return conflict
 
 
+def _premise_windows(text: str, claim: str, max_windows: int = 3) -> list[str]:
+    """Focus long multi-sentence chunks on the most relevant 1-2 sentence windows."""
+    segments = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\s*-{5,}\s*", text.strip()) if s.strip()]
+    sentences = [s for s in segments if len(s.split()) >= 4]
+    if len(sentences) <= 1:
+        return [text]
+
+    candidates = list(sentences) + [f"{sentences[i]} {sentences[i + 1]}" for i in range(len(sentences) - 1)]
+    ranked = sorted(candidates, key=lambda w: (-lexical_relevance(claim, w), len(w)))
+    chosen: list[str] = []
+    seen: set[str] = set()
+    for window in ranked:
+        key = _normalized(window)
+        if key and key not in seen:
+            seen.add(key)
+            chosen.append(window)
+            if len(chosen) >= max_windows - 1:
+                break
+    full_key = _normalized(text)
+    if full_key not in seen:
+        chosen.append(text)
+    return chosen
+
+
+def _aggregate_window_probs(probs: list[dict[str, float]]) -> dict[str, float]:
+    best_ent = max(probs, key=lambda p: p["entailment"])
+    best_con = max(probs, key=lambda p: p["contradiction"])
+    return best_con if best_con["contradiction"] > best_ent["entailment"] else best_ent
+
+
 def verify_claims(
     claims: list[Claim],
     evidence: list[dict[str, Any]],
@@ -198,26 +228,42 @@ def verify_claims(
     calibrator: Calibrator | None = None,
     relevance: Callable[[str, dict[str, Any]], float] | None = None,
     candidates_per_claim: int = 3,
+    sentence_windows: bool = True,
 ) -> list[ClaimResult]:
     relevance = relevance or (lambda claim, item: lexical_relevance(claim, item["text"]))
     if nli is None:
         return [ClaimResult(c.id, c.text, c.citations, UNAVAILABLE) for c in claims]
 
     plans = [_select_candidates(claim, evidence, relevance, candidates_per_claim) for claim in claims]
-    pairs = [(evidence[index - 1]["text"], claim.text) for claim, plan in zip(claims, plans) for index, _ in plan]
+    window_groups = [
+        [
+            _premise_windows(evidence[index - 1]["text"], claim.text)
+            if sentence_windows
+            else [evidence[index - 1]["text"]]
+            for index, _ in plan
+        ]
+        for claim, plan in zip(claims, plans)
+    ]
+    pairs = [
+        (premise, claim.text)
+        for claim, groups in zip(claims, window_groups)
+        for windows in groups
+        for premise in windows
+    ]
     try:
         predictions = iter(nli.predict(pairs)) if pairs else iter(())
     except NLIError:
         return [ClaimResult(c.id, c.text, c.citations, UNAVAILABLE) for c in claims]
 
     results = []
-    for claim, plan in zip(claims, plans):
+    for claim, plan, groups in zip(claims, plans, window_groups):
         if not plan:
             results.append(ClaimResult(claim.id, claim.text, claim.citations, UNVERIFIED))
             continue
         assessments = []
-        for index, rel in plan:
-            probabilities = next(predictions)
+        for (index, rel), windows in zip(plan, groups):
+            window_probs = [next(predictions) for _ in windows]
+            probabilities = _aggregate_window_probs(window_probs)
             item = evidence[index - 1]
             rel = min(max(rel, 0.0), 1.0)
             assessments.append(
