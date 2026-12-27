@@ -73,8 +73,11 @@ class ExperimentWorkflowTests(unittest.TestCase):
             extra = [dict(claims[-1], run_id=f"x{i}", split="validation") for i in range(6)]
             experiments._write_csv(claims_path, experiments.CLAIM_COLUMNS, claims + extra)
             self.quiet(["calibrate", "--claims", str(claims_path), "--out", str(root / "cal.json")])
-            self.quiet(["tune", "--claims", str(claims_path), "--out", str(root / "policy.json")])
-            self.assertFalse(json.loads((root / "policy.json").read_text())["provisional"])
+            self.quiet(["tune", "--claims", str(claims_path), "--conflict-precedence", "effective_date",
+                        "--out", str(root / "policy.json")])
+            policy = json.loads((root / "policy.json").read_text())
+            self.assertFalse(policy["provisional"])
+            self.assertEqual(policy["conflict_precedence"], "effective_date")
 
             report = json.loads(self.quiet(["score", "--results", str(root / "out" / "results.jsonl"),
                                             "--claims", str(claims_path), "--answers", str(answers_path),

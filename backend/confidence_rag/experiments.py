@@ -141,7 +141,10 @@ def command_run(args: argparse.Namespace) -> int:
                     path = (dataset_path.parent / spec["path"]).resolve()
                     store.add(path.name, path.read_bytes(), version=spec.get("version"),
                               effective_date=spec.get("effective_date"))
-                pipeline = Pipeline(store, generator, nli, _load_thresholds(Path(args.policy) if args.policy else None),
+                thresholds = _load_thresholds(Path(args.policy) if args.policy else None)
+                if getattr(args, "conflict_precedence", None):
+                    thresholds.conflict_precedence = args.conflict_precedence
+                pipeline = Pipeline(store, generator, nli, thresholds,
                                     calibrator, RunLog(out / "runs.jsonl"))
                 stores[key] = (pipeline, folder)
             pipeline = stores[key][0]
@@ -157,7 +160,8 @@ def command_run(args: argparse.Namespace) -> int:
                     extract_baseline_claims=True,
                 )
                 result.update(question_id=item["id"], split=item.get("split", "test"), run_name=run_name,
-                              relevant=item.get("relevant", []), answerable=item.get("answerable", True))
+                              category=item.get("category"), relevant=item.get("relevant", []),
+                              answerable=item.get("answerable", True))
                 results_file.write(json.dumps(result, ensure_ascii=False) + "\n")
                 claim_rows += _claim_rows(run_name, item, result)
                 answer_rows.append(
@@ -237,6 +241,8 @@ def command_tune(args: argparse.Namespace) -> int:
         thresholds.contradiction = max(grid, key=lambda t: (contradiction_f1(t), -abs(t - 0.5)))
         selection["contradiction"] = {"f1": contradiction_f1(thresholds.contradiction)}
     thresholds.provisional = False
+    if getattr(args, "conflict_precedence", None):
+        thresholds.conflict_precedence = args.conflict_precedence
     Path(args.out).write_text(
         json.dumps({**thresholds.to_dict(), "selection": {**selection, "split": "validation",
                     "calibrated": bool(calibrator)}}, indent=2)
@@ -489,6 +495,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--calibrator", help="calibrator.json")
     run.add_argument("--no-calibrate", action="store_true", help="ablation: ignore the calibrator")
     run.add_argument("--no-selective", action="store_true", help="ablation: always show the answer")
+    run.add_argument("--conflict-precedence", choices=["none", "effective_date"],
+                     help="override conflict precedence rule in policy")
     run.set_defaults(handler=command_run)
 
     calibrate = sub.add_parser("calibrate", help="fit a calibrator on labelled validation claims")
@@ -501,6 +509,8 @@ def build_parser() -> argparse.ArgumentParser:
     tune.add_argument("--claims", required=True)
     tune.add_argument("--calibrator")
     tune.add_argument("--base", help="existing policy.json to start from")
+    tune.add_argument("--conflict-precedence", choices=["none", "effective_date"],
+                      help="set conflict precedence rule in saved policy")
     tune.add_argument("--out", default=str(BACKEND_DIR / "policy.json"))
     tune.set_defaults(handler=command_tune)
 
