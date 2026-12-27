@@ -1,0 +1,26 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+.data/
+*.py[cod]
+node_modules/
+frontend/dist/
+e2e/test-results/
+e2e/playwright-report/
+
+# Secrets
+.env
+!.env.example
+
+# Research run logs and local models
+backend/runs/
+models/
+
+# Downloaded benchmark data (large; re-download from GitHub)
+data/ragtruth/
+experiments/
+
+# OS and editor state
+.DS_Store
+.vscode/
