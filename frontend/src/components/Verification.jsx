@@ -63,7 +63,7 @@ function Conflict({ conflict }) {
     <p className="claim-conflict" role="note">
       ⚠ Documents disagree: {conflict.documents.join(", ")}.{" "}
       {conflict.authoritative
-        ? `Using the latest effective date: ${conflict.authoritative}.`
+        ? `Resolved by precedence: ${conflict.authoritative}.`
         : "No precedence rule applies, so this conflict is left unresolved."}
     </p>
   );

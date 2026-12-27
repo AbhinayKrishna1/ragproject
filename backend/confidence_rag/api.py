@@ -19,7 +19,7 @@ from confidence_rag.calibration import Calibrator
 from confidence_rag.embeddings import Embedder, embedder_from_env
 from confidence_rag.generation import Generator, generator_from_env, load_env_file
 from confidence_rag.pipeline import SYSTEMS, Pipeline, RunLog
-from confidence_rag.policy import Thresholds
+from confidence_rag.policy import CONFLICT_PRECEDENCE_MODES, Thresholds
 from confidence_rag.store import RETRIEVAL_MODES, DocumentStore, StoreError
 from confidence_rag.verification import NLIModel, nli_from_env
 
@@ -38,10 +38,20 @@ class AskRequest(BaseModel):
     generate: bool = True
     system: str = "verified"
     retrieval: str | None = None
+    org_scope: str | None = None
+    min_similarity: float | None = Field(default=None, ge=0.0, le=1.0)
+    conflict_precedence: str | None = None
     # Ablations (proposal 6.10): sentence-level claims, no calibration, no selective answering.
     claim_method: str = "llm"
     calibrate: bool = True
     selective: bool = True
+
+    @field_validator("conflict_precedence")
+    @classmethod
+    def known_conflict_precedence(cls, value: str | None) -> str | None:
+        if value is not None and value not in CONFLICT_PRECEDENCE_MODES:
+            raise ValueError(f"conflict_precedence must be one of {', '.join(CONFLICT_PRECEDENCE_MODES)}.")
+        return value
 
     @field_validator("system")
     @classmethod
@@ -106,8 +116,16 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        owns_storage = storage_dir is None
-        root = Path(tempfile.mkdtemp(prefix="confidence-rag-")) if owns_storage else storage_dir
+        env_storage = os.environ.get("STORAGE_DIR", "").strip()
+        if storage_dir is not None:
+            owns_storage = False
+            root = storage_dir
+        elif env_storage.lower() == "memory":
+            owns_storage = True
+            root = Path(tempfile.mkdtemp(prefix="confidence-rag-"))
+        else:
+            owns_storage = False
+            root = Path(env_storage).expanduser() if env_storage else (BACKEND_DIR / ".storage")
         app.state.store = DocumentStore(root, embedder)  # type: ignore[arg-type]
         app.state.pipeline = Pipeline(
             app.state.store, llm, nli, thresholds, calibrator, RunLog(run_log)  # type: ignore[arg-type]
@@ -115,6 +133,7 @@ def create_app(
         try:
             yield
         finally:
+            app.state.store.close()
             if owns_storage:
                 shutil.rmtree(root, ignore_errors=True)
 
@@ -163,14 +182,29 @@ def create_app(
         file: Annotated[UploadFile, File()],
         version: Annotated[str | None, Form()] = None,
         effective_date: Annotated[str | None, Form()] = None,
+        owner: Annotated[str | None, Form()] = None,
+        org_scope: Annotated[str | None, Form()] = None,
+        priority: Annotated[str | None, Form()] = None,
     ) -> dict:
         content = file.file.read(MAX_UPLOAD_BYTES + 1)
         if len(content) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "File exceeds the 20 MB limit.")
         if not content:
             raise HTTPException(400, "The uploaded file is empty.")
+        parsed_priority: int | None = None
+        if priority is not None and priority.strip():
+            try:
+                parsed_priority = int(priority.strip())
+            except ValueError as error:
+                raise HTTPException(400, "Priority must be an integer between 1 and 100.") from error
         document = request.app.state.store.add(
-            file.filename or "", content, version=version, effective_date=effective_date
+            file.filename or "",
+            content,
+            version=version,
+            effective_date=effective_date,
+            owner=owner,
+            org_scope=org_scope,
+            priority=parsed_priority,
         )
         return {"document": document}
 
@@ -189,6 +223,9 @@ def create_app(
             document_ids=body.document_ids,
             top_k=body.top_k,
             retrieval=body.retrieval,
+            org_scope=body.org_scope,
+            min_similarity=body.min_similarity,
+            conflict_precedence=body.conflict_precedence,
             claim_method=body.claim_method,
             calibrate=body.calibrate,
             selective=body.selective,

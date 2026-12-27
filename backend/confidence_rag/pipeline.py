@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -102,6 +103,9 @@ class Pipeline:
         document_ids: list[str] | None = None,
         top_k: int = 5,
         retrieval: str | None = None,
+        org_scope: str | None = None,
+        min_similarity: float | None = None,
+        conflict_precedence: str | None = None,
         claim_method: str = "llm",
         calibrate: bool = True,
         selective: bool = True,
@@ -110,6 +114,11 @@ class Pipeline:
     ) -> dict[str, Any]:
         if system not in SYSTEMS:
             raise ValueError(f"Unknown system {system!r}")
+        thresholds = (
+            replace(self.thresholds, conflict_precedence=conflict_precedence)
+            if conflict_precedence
+            else self.thresholds
+        )
         generator = self.generator if generate else None
         timings: dict[str, float] = {}
         started = time.perf_counter()
@@ -127,7 +136,10 @@ class Pipeline:
             answer: Answer = timed("generation", lambda: generate_llm_only(generator, question))
         else:
             evidence, mode = timed(
-                "retrieval", lambda: self.store.search(question, document_ids, top_k, retrieval)
+                "retrieval",
+                lambda: self.store.search(
+                    question, document_ids, top_k, retrieval, org_scope=org_scope, min_similarity=min_similarity
+                ),
             )
             answer = timed("generation", lambda: generate_answer(generator, question, evidence))
 
@@ -145,7 +157,7 @@ class Pipeline:
                         claims,
                         evidence,
                         self.nli,
-                        thresholds=self.thresholds,
+                        thresholds=thresholds,
                         calibrator=self.calibrator if calibrate else None,
                         relevance=self._claim_relevance([c.text for c in claims]),
                     ),
@@ -154,7 +166,7 @@ class Pipeline:
             else:
                 claims_out = [{**claim.to_dict(), "status": "not_checked"} for claim in claims]
         if system == "verified":
-            decision = decide(answer.status, [c["status"] for c in claims_out], self.thresholds)
+            decision = decide(answer.status, [c["status"] for c in claims_out], thresholds)
 
         if decision is None:
             answered = answer.status == "generated"
@@ -185,7 +197,7 @@ class Pipeline:
                 "embedder": self.store.embedder.name if self.store.embedder else None,
                 "nli": self.nli.name if self.nli and system == "verified" else None,
                 "calibrator": self.calibrator.method if (self.calibrator and calibrate) else None,
-                "thresholds": self.thresholds.to_dict() if system == "verified" else None,
+                "thresholds": thresholds.to_dict() if system == "verified" else None,
                 "top_k": top_k,
             },
         }

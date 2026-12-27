@@ -14,16 +14,29 @@ export async function uploadDocument(file, metadata = {}) {
   body.append("file", file);
   if (metadata.version) body.append("version", metadata.version);
   if (metadata.effectiveDate) body.append("effective_date", metadata.effectiveDate);
+  if (metadata.orgScope) body.append("org_scope", metadata.orgScope);
+  if (metadata.priority) body.append("priority", metadata.priority);
   return (await request("/api/documents", { method: "POST", body })).document;
 }
 
-export const deleteDocument = (id) => request(`/api/documents/${id}`, { method: "DELETE" });
+export const deleteDocument = (id) => request(`/api/documents/{id}`.replace("{id}", id), { method: "DELETE" });
 
-export const askQuestion = (question, { system = "verified", retrieval = "auto" } = {}) =>
+export const askQuestion = (
+  question,
+  { system = "verified", retrieval = "auto", documentIds = null, conflictPrecedence = null, orgScope = null } = {},
+) =>
   request("/api/ask", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, top_k: 5, system, retrieval: retrieval === "auto" ? null : retrieval }),
+    body: JSON.stringify({
+      question,
+      top_k: 5,
+      system,
+      retrieval: retrieval === "auto" ? null : retrieval,
+      document_ids: documentIds,
+      conflict_precedence: conflictPrecedence,
+      org_scope: orgScope,
+    }),
   });
 
 // Stable, distinct colour per document derived from its id.

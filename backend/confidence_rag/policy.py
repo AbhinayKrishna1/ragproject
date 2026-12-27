@@ -16,6 +16,7 @@ CLAIM_CONTRADICTED = "contradicted"
 UNRESOLVED = "unresolved"
 UNVERIFIED = "unverified"
 UNAVAILABLE = "verification_unavailable"
+CONFLICT_PRECEDENCE_MODES = ("none", "effective_date", "version", "priority")
 
 
 @dataclass
@@ -25,7 +26,7 @@ class Thresholds:
     contradiction: float = 0.5  # minimum P(contradiction) for a passage to count as contradicting
     min_relevance: float = 0.3  # contradicting evidence must be at least this relevant
     min_supported_fraction: float = 0.5  # below this the answer abstains instead of partial
-    conflict_precedence: str = "none"  # none | effective_date
+    conflict_precedence: str = "none"  # none | effective_date | version | priority
     provisional: bool = True  # False once selected on validation data
 
     def to_dict(self) -> dict[str, Any]:

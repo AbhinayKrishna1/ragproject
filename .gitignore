@@ -15,6 +15,7 @@ e2e/playwright-report/
 
 # Research run logs and local models
 backend/runs/
+backend/.storage/
 models/
 
 # Downloaded benchmark data (large; re-download from GitHub)

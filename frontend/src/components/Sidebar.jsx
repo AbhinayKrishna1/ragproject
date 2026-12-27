@@ -12,7 +12,7 @@ function StatusRow({ label, ok, value, hint }) {
   );
 }
 
-function PipelineStatus({ health, retrieval, onRetrievalChange }) {
+function PipelineStatus({ health, retrieval, onRetrievalChange, conflictPrecedence, onConflictPrecedenceChange }) {
   if (!health) return null;
   const modes = health.retrieval?.available_modes || ["bm25"];
   const calibration = health.calibration || {};
@@ -55,6 +55,19 @@ function PipelineStatus({ health, retrieval, onRetrievalChange }) {
           ))}
         </select>
       </label>
+      <label className="field">
+        <span>Conflict rule</span>
+        <select
+          id="conflict-select"
+          value={conflictPrecedence}
+          onChange={(event) => onConflictPrecedenceChange(event.target.value)}
+        >
+          <option value="none">Flag unresolved</option>
+          <option value="effective_date">Latest effective date</option>
+          <option value="version">Highest version</option>
+          <option value="priority">Admin priority</option>
+        </select>
+      </label>
     </section>
   );
 }
@@ -63,6 +76,8 @@ export default function Sidebar({
   open,
   onClose,
   documents,
+  selectedDocIds,
+  onToggleDocument,
   onNewChat,
   onAddDocuments,
   onRemove,
@@ -70,6 +85,8 @@ export default function Sidebar({
   health,
   retrieval,
   onRetrievalChange,
+  conflictPrecedence,
+  onConflictPrecedenceChange,
   metadata,
   onMetadataChange,
 }) {
@@ -100,6 +117,13 @@ export default function Sidebar({
           <ul className="doc-list" aria-label="Uploaded documents">
             {documents.map((doc) => (
               <li className="doc-card" data-testid="doc-card" key={doc.id} style={{ "--hue": hueFor(doc.id) }}>
+                <input
+                  className="doc-select"
+                  type="checkbox"
+                  checked={selectedDocIds.includes(doc.id)}
+                  onChange={() => onToggleDocument(doc.id)}
+                  aria-label={`Select ${doc.name}`}
+                />
                 <span className="doc-dot" aria-hidden="true">PDF</span>
                 <div className="doc-meta">
                   <div className="doc-name" title={doc.name}>{doc.name}</div>
@@ -107,6 +131,8 @@ export default function Sidebar({
                     {plural(doc.pages, "page")} · {doc.chunks} passages
                     {doc.version ? ` · ${doc.version}` : ""}
                     {doc.effective_date ? ` · eff. ${doc.effective_date}` : ""}
+                    {doc.org_scope ? ` · ${doc.org_scope}` : ""}
+                    {doc.priority != null ? ` · p${doc.priority}` : ""}
                   </div>
                 </div>
                 <button
@@ -125,7 +151,7 @@ export default function Sidebar({
           )}
 
           <details className="upload-details">
-            <summary>Version &amp; effective date (optional)</summary>
+            <summary>Version, scope &amp; precedence (optional)</summary>
             <div className="field-row">
               <label className="field">
                 <span>Version</span>
@@ -147,7 +173,31 @@ export default function Sidebar({
                 />
               </label>
             </div>
-            <p className="field-hint">Applied to the next PDF you add. Used to explain conflicts between documents.</p>
+            <div className="field-row" style={{ marginTop: 8 }}>
+              <label className="field">
+                <span>Org scope</span>
+                <input
+                  id="doc-org-scope"
+                  value={metadata.orgScope}
+                  maxLength={80}
+                  placeholder="engineering"
+                  onChange={(event) => onMetadataChange({ ...metadata, orgScope: event.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span>Priority (1–100)</span>
+                <input
+                  id="doc-priority"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={metadata.priority}
+                  placeholder="10"
+                  onChange={(event) => onMetadataChange({ ...metadata, priority: event.target.value })}
+                />
+              </label>
+            </div>
+            <p className="field-hint">Applied to the next PDF you add. Used for scope filtering and resolving conflicts.</p>
           </details>
 
           <button className="add-docs" type="button" onClick={onAddDocuments}>
@@ -155,7 +205,13 @@ export default function Sidebar({
           </button>
         </section>
 
-        <PipelineStatus health={health} retrieval={retrieval} onRetrievalChange={onRetrievalChange} />
+        <PipelineStatus
+          health={health}
+          retrieval={retrieval}
+          onRetrievalChange={onRetrievalChange}
+          conflictPrecedence={conflictPrecedence}
+          onConflictPrecedenceChange={onConflictPrecedenceChange}
+        />
 
         <p className="sidebar-footer">
           {llm?.available

@@ -44,14 +44,22 @@ class RuleNLI:
         return output
 
 
-def passage(text: str, document: str = "doc-a", page: int = 1, effective_date: str | None = None) -> dict:
+def passage(
+    text: str,
+    document: str = "doc-a",
+    page: int = 1,
+    effective_date: str | None = None,
+    version: str | None = None,
+    priority: int | None = None,
+) -> dict:
     return {
         "chunk_id": f"{document}-{page}-{len(text)}",
         "document_id": document,
         "source_name": f"{document}.pdf",
         "page_number": page,
-        "version": None,
+        "version": version,
         "effective_date": effective_date,
+        "priority": priority,
         "text": text,
     }
 
@@ -137,6 +145,24 @@ class VerificationTests(unittest.TestCase):
         by_date = Thresholds(conflict_precedence="effective_date")
         [result] = self.verify(["Employees receive twenty days of annual leave"], evidence, nli, by_date)
         self.assertEqual((result.status, result.conflict["authoritative"]), ("contradicted", "new.pdf (effective 2025-01-01)"))
+
+    def test_version_and_priority_conflict_precedence(self) -> None:
+        evidence = [
+            passage("Employees receive twenty days of annual leave.", "old", version="v1", priority=1),
+            passage("Employees receive thirty days of annual leave.", "new", version="v2", priority=10),
+        ]
+        nli = RuleNLI({"twenty": "thirty", "thirty": "twenty"})
+        [by_ver] = self.verify(
+            ["Employees receive thirty days of annual leave"], evidence, nli, Thresholds(conflict_precedence="version")
+        )
+        self.assertEqual((by_ver.status, by_ver.conflict["resolution"]), ("supported", "supported"))
+        self.assertEqual(by_ver.conflict["authoritative"], "new.pdf (version v2)")
+
+        [by_prio] = self.verify(
+            ["Employees receive twenty days of annual leave"], evidence, nli, Thresholds(conflict_precedence="priority")
+        )
+        self.assertEqual((by_prio.status, by_prio.conflict["resolution"]), ("contradicted", "contradicted"))
+        self.assertEqual(by_prio.conflict["authoritative"], "new.pdf (priority 10)")
 
     def test_sentence_window_nli_finds_entailed_sentence_inside_long_chunk(self) -> None:
         class LongNeutralNLI(RuleNLI):

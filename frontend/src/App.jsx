@@ -39,10 +39,12 @@ export default function App() {
   const [theme, toggleTheme] = useTheme();
   const [status, setStatus] = useState({ state: "connecting", label: "Connecting…" });
   const [documents, setDocuments] = useState([]);
+  const [selectedDocIds, setSelectedDocIds] = useState([]);
   const [health, setHealth] = useState(null);
   const [system, setSystem] = usePersisted("verity-system", "verified");
   const [retrieval, setRetrieval] = usePersisted("verity-retrieval", "auto");
-  const [metadata, setMetadata] = useState({ version: "", effectiveDate: "" });
+  const [conflictPrecedence, setConflictPrecedence] = usePersisted("verity-conflict-precedence", "none");
+  const [metadata, setMetadata] = useState({ version: "", effectiveDate: "", orgScope: "", priority: "" });
   const llm = health?.llm ?? null;
   const activeSystem = llm?.available ? system : "verified";
   const activeRetrieval = health?.retrieval?.available_modes?.includes(retrieval) ? retrieval : "auto";
@@ -67,6 +69,7 @@ export default function App() {
     listDocuments()
       .then((loaded) => {
         setDocuments(loaded);
+        setSelectedDocIds(loaded.map((doc) => doc.id));
         setStatus({ state: "online", label: "Ready" });
       })
       .catch(() => setStatus({ state: "offline", label: "Offline" }));
@@ -74,6 +77,12 @@ export default function App() {
       .then(setHealth)
       .catch(() => setHealth(null));
   }, []);
+
+  const toggleDocument = (id) => {
+    setSelectedDocIds((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
+  };
 
   const handleUpload = async (files) => {
     const failures = [];
@@ -87,6 +96,7 @@ export default function App() {
       try {
         const doc = await uploadDocument(file, metadata);
         setDocuments((current) => [...current.filter((item) => item.id !== doc.id), doc]);
+        setSelectedDocIds((current) => (current.includes(doc.id) ? current : [...current, doc.id]));
         uploaded += 1;
       } catch (error) {
         failures.push(`${file.name}: ${error.message}`);
@@ -95,7 +105,7 @@ export default function App() {
     setUploadNotice({ text: failures.join(" · "), error: failures.length > 0 });
     if (uploaded) {
       setAskNotice("");
-      setMetadata({ version: "", effectiveDate: "" });
+      setMetadata({ version: "", effectiveDate: "", orgScope: "", priority: "" });
       toast(`${uploaded} document${uploaded === 1 ? "" : "s"} ready`);
     }
   };
@@ -104,6 +114,7 @@ export default function App() {
     try {
       await deleteDocument(doc.id);
       setDocuments((current) => current.filter((item) => item.id !== doc.id));
+      setSelectedDocIds((current) => current.filter((id) => id !== doc.id));
       toast(`Removed ${doc.name}`);
     } catch (error) {
       setUploadNotice({ text: error.message, error: true });
@@ -131,6 +142,10 @@ export default function App() {
       setAskNotice("Upload at least one PDF before asking a question.");
       return;
     }
+    if (documents.length > 0 && selectedDocIds.length === 0 && activeSystem !== "llm_only") {
+      setAskNotice("Select at least one document in the sidebar to query.");
+      return;
+    }
 
     const assistantId = nextId();
     setMessages((current) => [
@@ -140,7 +155,12 @@ export default function App() {
     ]);
     setDraft("");
     try {
-      const result = await askQuestion(question, { system: activeSystem, retrieval: activeRetrieval });
+      const result = await askQuestion(question, {
+        system: activeSystem,
+        retrieval: activeRetrieval,
+        documentIds: activeSystem === "llm_only" ? null : selectedDocIds,
+        conflictPrecedence,
+      });
       updateMessage(assistantId, { ...result, status: "done" });
     } catch (error) {
       updateMessage(assistantId, { status: "error", error: error.message });
@@ -191,6 +211,8 @@ export default function App() {
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         documents={documents}
+        selectedDocIds={selectedDocIds}
+        onToggleDocument={toggleDocument}
         onNewChat={startNewChat}
         onAddDocuments={openFilePicker}
         onRemove={handleRemove}
@@ -198,6 +220,8 @@ export default function App() {
         health={health}
         retrieval={activeRetrieval}
         onRetrievalChange={setRetrieval}
+        conflictPrecedence={conflictPrecedence}
+        onConflictPrecedenceChange={setConflictPrecedence}
         metadata={metadata}
         onMetadataChange={setMetadata}
       />

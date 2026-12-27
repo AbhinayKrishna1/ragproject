@@ -32,9 +32,9 @@ from confidence_rag.claims import Claim
 from confidence_rag.embeddings import embedder_from_env
 from confidence_rag.evaluation import bootstrap_ci, percentile, precision_recall_f1, risk_coverage
 from confidence_rag.generation import generator_from_env, load_env_file
-from confidence_rag.ingest import chunk_page_text
+from confidence_rag.ingest import DEFAULT_CHUNK_WORDS, DEFAULT_OVERLAP_WORDS, chunk_page_text
 from confidence_rag.pipeline import SYSTEMS, Pipeline, RunLog
-from confidence_rag.policy import Thresholds
+from confidence_rag.policy import CONFLICT_PRECEDENCE_MODES, Thresholds
 from confidence_rag.store import DocumentStore, cosine
 from confidence_rag.verification import lexical_relevance, nli_from_env, verify_claims
 
@@ -135,12 +135,24 @@ def command_run(args: argparse.Namespace) -> int:
             key = json.dumps(documents, sort_keys=True)
             if key not in stores:
                 folder = tempfile.TemporaryDirectory()
-                store = DocumentStore(Path(folder.name), embedder)
+                store = DocumentStore(
+                    Path(folder.name),
+                    embedder,
+                    chunk_words=getattr(args, "chunk_words", DEFAULT_CHUNK_WORDS),
+                    overlap_words=getattr(args, "overlap_words", DEFAULT_OVERLAP_WORDS),
+                )
                 for document in documents:
                     spec = {"path": document} if isinstance(document, str) else document
                     path = (dataset_path.parent / spec["path"]).resolve()
-                    store.add(path.name, path.read_bytes(), version=spec.get("version"),
-                              effective_date=spec.get("effective_date"))
+                    store.add(
+                        path.name,
+                        path.read_bytes(),
+                        version=spec.get("version"),
+                        effective_date=spec.get("effective_date"),
+                        owner=spec.get("owner"),
+                        org_scope=spec.get("org_scope"),
+                        priority=spec.get("priority"),
+                    )
                 thresholds = _load_thresholds(Path(args.policy) if args.policy else None)
                 if getattr(args, "conflict_precedence", None):
                     thresholds.conflict_precedence = args.conflict_precedence
@@ -154,6 +166,8 @@ def command_run(args: argparse.Namespace) -> int:
                     system=system,
                     top_k=args.top_k,
                     retrieval=args.retrieval,
+                    org_scope=item.get("org_scope"),
+                    min_similarity=getattr(args, "min_similarity", 0.0) or None,
                     claim_method=args.claim_method,
                     calibrate=not args.no_calibrate,
                     selective=not args.no_selective,
@@ -177,7 +191,8 @@ def command_run(args: argparse.Namespace) -> int:
             print(f"[{number}/{len(items)}] {item['id']}", file=sys.stderr)
     finally:
         results_file.close()
-        for _, folder in stores.values():
+        for pipeline_obj, folder in stores.values():
+            pipeline_obj.store.close()
             folder.cleanup()
     _write_csv(out / "claims.csv", CLAIM_COLUMNS, claim_rows)
     _write_csv(out / "answers.csv", ANSWER_COLUMNS, answer_rows)
@@ -489,13 +504,16 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--split", help="only run items of this split (train/validation/test)")
     run.add_argument("--systems", default="llm_only,rag,verified")
     run.add_argument("--top-k", type=int, default=5)
+    run.add_argument("--chunk-words", type=int, default=DEFAULT_CHUNK_WORDS)
+    run.add_argument("--overlap-words", type=int, default=DEFAULT_OVERLAP_WORDS)
+    run.add_argument("--min-similarity", type=float, default=0.0)
     run.add_argument("--retrieval", choices=["bm25", "dense", "hybrid"])
     run.add_argument("--claim-method", choices=["llm", "sentence"], default="llm")
     run.add_argument("--policy", help="frozen policy.json")
     run.add_argument("--calibrator", help="calibrator.json")
     run.add_argument("--no-calibrate", action="store_true", help="ablation: ignore the calibrator")
     run.add_argument("--no-selective", action="store_true", help="ablation: always show the answer")
-    run.add_argument("--conflict-precedence", choices=["none", "effective_date"],
+    run.add_argument("--conflict-precedence", choices=list(CONFLICT_PRECEDENCE_MODES),
                      help="override conflict precedence rule in policy")
     run.set_defaults(handler=command_run)
 
@@ -509,7 +527,7 @@ def build_parser() -> argparse.ArgumentParser:
     tune.add_argument("--claims", required=True)
     tune.add_argument("--calibrator")
     tune.add_argument("--base", help="existing policy.json to start from")
-    tune.add_argument("--conflict-precedence", choices=["none", "effective_date"],
+    tune.add_argument("--conflict-precedence", choices=list(CONFLICT_PRECEDENCE_MODES),
                       help="set conflict precedence rule in saved policy")
     tune.add_argument("--out", default=str(BACKEND_DIR / "policy.json"))
     tune.set_defaults(handler=command_tune)

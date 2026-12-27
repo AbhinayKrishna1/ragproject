@@ -265,3 +265,50 @@ class DocumentMetadataTests(ApiTestCase):
         self.upload()
         response = self.client.post("/api/ask", json={"question": "leave", "retrieval": "dense"})
         self.assertEqual(response.status_code, 409)
+
+    def test_documents_and_vectors_persist_across_restarts(self) -> None:
+        with tempfile.TemporaryDirectory() as storage:
+            root = Path(storage)
+            with TestClient(make_app(root, None, embedder=HashEmbedder())) as client1:
+                created = client1.post(
+                    "/api/documents",
+                    files={"file": ("policy.pdf", POLICY, "application/pdf")},
+                    data={"org_scope": "hr", "priority": "10"},
+                )
+                self.assertEqual(created.status_code, 201)
+                self.assertEqual(created.json()["document"]["status"], "indexed")
+            with TestClient(make_app(root, None, embedder=HashEmbedder())) as client2:
+                docs = client2.get("/api/documents").json()["documents"]
+                self.assertEqual(len(docs), 1)
+                self.assertEqual((docs[0]["org_scope"], docs[0]["priority"]), ("hr", 10))
+                ask = client2.post("/api/ask", json={"question": "annual leave", "retrieval": "hybrid"})
+                self.assertEqual(ask.status_code, 200)
+                self.assertEqual(ask.json()["evidence"][0]["source_name"], "policy.pdf")
+
+    def test_org_scope_and_min_similarity_filtering(self) -> None:
+        other_pdf = build_pdf([["Employees in engineering receive a laptop budget."]])
+        self.client.post(
+            "/api/documents",
+            files={"file": ("hr.pdf", POLICY, "application/pdf")},
+            data={"org_scope": "hr"},
+        )
+        self.client.post(
+            "/api/documents",
+            files={"file": ("eng.pdf", other_pdf, "application/pdf")},
+            data={"org_scope": "eng"},
+        )
+        eng_only = self.client.post("/api/ask", json={"question": "annual leave laptop", "org_scope": "eng"})
+        self.assertEqual([e["source_name"] for e in eng_only.json()["evidence"]], ["eng.pdf"])
+
+        bad_prec = self.client.post("/api/ask", json={"question": "leave", "conflict_precedence": "unknown"})
+        self.assertEqual(bad_prec.status_code, 400)
+
+        with tempfile.TemporaryDirectory() as storage:
+            with TestClient(make_app(Path(storage), None, embedder=HashEmbedder())) as client:
+                client.post("/api/documents", files={"file": ("hr.pdf", POLICY, "application/pdf")})
+                filtered = client.post(
+                    "/api/ask",
+                    json={"question": "quasar nebula", "retrieval": "dense", "min_similarity": 0.95},
+                )
+                self.assertEqual(filtered.status_code, 200)
+                self.assertEqual(filtered.json()["evidence"], [])

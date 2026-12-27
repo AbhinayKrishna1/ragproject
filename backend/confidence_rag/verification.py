@@ -127,6 +127,7 @@ class EvidenceAssessment:
     neutral: float
     contradiction: float
     raw_score: float  # R_i x E_i
+    priority: int | None = None
 
 
 @dataclass
@@ -167,6 +168,30 @@ def _select_candidates(
     return chosen
 
 
+def _version_key(version: str | None) -> tuple[int, ...] | None:
+    if not version:
+        return None
+    parts = re.findall(r"\d+", version)
+    return tuple(int(p) for p in parts) if parts else None
+
+
+def _resolve_by_key(
+    supporting: list[EvidenceAssessment],
+    involved: list[EvidenceAssessment],
+    key_fn: Callable[[EvidenceAssessment], Any],
+    label_fn: Callable[[EvidenceAssessment], str],
+) -> tuple[str, str] | None:
+    keys = [key_fn(a) for a in involved]
+    if any(k is None for k in keys):
+        return None
+    best_idx = max(range(len(involved)), key=lambda i: keys[i])
+    best_key = keys[best_idx]
+    if len({involved[i].document_id for i, k in enumerate(keys) if k == best_key}) != 1:
+        return None
+    winner = involved[best_idx]
+    return ("supported" if winner in supporting else "contradicted"), label_fn(winner)
+
+
 def _resolve_conflict(
     supporting: list[EvidenceAssessment], contradicting: list[EvidenceAssessment], thresholds: Thresholds
 ) -> dict[str, Any] | None:
@@ -180,12 +205,16 @@ def _resolve_conflict(
         "resolution": "unresolved",
         "authoritative": None,
     }
-    if thresholds.conflict_precedence == "effective_date" and all(a.effective_date for a in involved):
-        latest = max(involved, key=lambda a: a.effective_date or "")
-        tied = [a for a in involved if a.effective_date == latest.effective_date]
-        if len({a.document_id for a in tied}) == 1:
-            conflict["resolution"] = "supported" if latest in supporting else "contradicted"
-            conflict["authoritative"] = f"{latest.source_name} (effective {latest.effective_date})"
+    rules: dict[str, tuple[Callable[[EvidenceAssessment], Any], Callable[[EvidenceAssessment], str]]] = {
+        "effective_date": (lambda a: a.effective_date or None, lambda a: f"{a.source_name} (effective {a.effective_date})"),
+        "version": (lambda a: _version_key(a.version), lambda a: f"{a.source_name} (version {a.version})"),
+        "priority": (lambda a: a.priority, lambda a: f"{a.source_name} (priority {a.priority})"),
+    }
+    rule = rules.get(thresholds.conflict_precedence)
+    if rule is not None:
+        resolved = _resolve_by_key(supporting, involved, rule[0], rule[1])
+        if resolved is not None:
+            conflict["resolution"], conflict["authoritative"] = resolved
     return conflict
 
 
@@ -274,6 +303,7 @@ def verify_claims(
                     page_number=item["page_number"],
                     version=item.get("version"),
                     effective_date=item.get("effective_date"),
+                    priority=item.get("priority"),
                     relevance=round(rel, 4),
                     entailment=round(probabilities["entailment"], 4),
                     neutral=round(probabilities["neutral"], 4),
